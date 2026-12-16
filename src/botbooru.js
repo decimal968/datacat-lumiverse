@@ -4,6 +4,16 @@ import { renderRichText } from "./richtext.js";
 
 const ORIGIN = "https://botbooru.com";
 const NSFW_KEY = "datacat_client_v1:botbooru_nsfw";
+const SORT_KEY = "datacat_client_v1:botbooru_sort";
+const DENSITY_KEY = "datacat_client_v1:botbooru_density";
+const SORTS = [
+  ["latest", "Latest"],
+  ["downloads", "Top downloads"],
+  ["favorites", "Favorites"],
+  ["views", "Views"],
+  ["curated", "Curated"],
+  ["random", "Random"],
+];
 
 const esc = (value) =>
   String(value ?? "").replace(
@@ -13,6 +23,8 @@ const esc = (value) =>
 const plain = (value) => String(value ?? "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 const count = (value) =>
   new Intl.NumberFormat("en", { notation: "compact" }).format(Number(value) || 0);
+const tagNames = (post) =>
+  (Array.isArray(post?.tags) ? post.tags : []).map((tag) => String(tag?.name ?? tag ?? "")).filter(Boolean);
 const thumb = (post) =>
   post.filename
     ? `${ORIGIN}/images/preview/480/${encodeURIComponent(post.filename)}?v=${Number(post.card_image_revision) || 1}`
@@ -26,19 +38,31 @@ export const BOTBOORU_STYLE = `
   .bbx[hidden], .bbx [hidden] { display: none !important; }
   .bbx-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px; border-bottom: 1px solid var(--dc-border); }
   .bbx-bar .dcv1-search { flex: 1 1 100%; padding-right: 12px; }
-  .bbx select { min-height: 32px; border: 1px solid var(--dc-border); border-radius: 9px; background: var(--dc-panel-2); color: var(--dc-text); font: inherit; font-size: 12px; }
-  .bbx-nsfw { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--dc-muted); }
+  .bbx-chips { flex: 1 1 100%; display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+  .bbx-chips::-webkit-scrollbar { display: none; }
+  .bbx-chip { flex: none; min-height: 28px; padding: 0 11px; border: 1px solid var(--dc-border); border-radius: 999px; background: var(--dc-panel-2); color: var(--dc-muted); font: inherit; font-size: 12px; cursor: pointer; white-space: nowrap; }
+  .bbx-chip[data-active="true"] { border-color: var(--dc-accent); color: var(--dc-accent); background: color-mix(in srgb, var(--dc-accent) 16%, transparent); }
   .bbx-bar [data-bb-account] { margin-left: auto; }
   .bbx-login { display: grid; gap: 6px; padding: 8px; border-bottom: 1px solid var(--dc-border); font-size: 12px; color: var(--dc-muted); }
   .bbx-login .dcv1-search { padding-right: 12px; }
   .bbx-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
-  .bbx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(148px, 1fr)); gap: 11px 9px; padding: 9px; }
+  .bbx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 13px 9px; padding: 9px; }
+  .bbx-grid[data-density="compact"] { grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 9px 6px; }
+  .bbx-grid[data-density="compact"] :is(.bbx-tagline, .bbx-card-tags) { display: none; }
   .bbx-card { min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+  .bbx-thumb { position: relative; display: block; }
   .bbx-card img, .bbx-card .bbx-noimg { display: block; width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 11px; background: var(--dc-panel-2); }
+  .bbx-badge { position: absolute; top: 6px; left: 6px; padding: 1px 6px; border-radius: 6px; background: rgba(0, 0, 0, .7); color: #ff9da8; font-size: 10px; font-weight: 700; letter-spacing: .03em; }
   .bbx-card strong { display: block; margin-top: 5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
-  .bbx-card small { color: var(--dc-muted); font-size: 11px; }
+  .bbx-tagline { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px; color: var(--dc-muted); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
+  .bbx-card-tags { display: flex; gap: 4px; margin-top: 5px; overflow: hidden; }
+  .bbx-card-tags em { flex: none; padding: 1px 6px; border-radius: 999px; background: var(--dc-panel-2); color: var(--dc-muted); font-size: 10px; font-style: normal; white-space: nowrap; }
+  .bbx-card small { display: block; margin-top: 4px; color: var(--dc-muted); font-size: 11px; }
   .bbx-card[data-added="true"] img { box-shadow: 0 0 0 2px rgba(93, 214, 153, .7); }
   .bbx-more { display: block; margin: 4px auto 14px; }
+  .bbx-sentinel { height: 1px; }
+  .bbx-lightbox { position: absolute; inset: 0; z-index: 10; display: flex; align-items: center; justify-content: center; padding: 12px; background: rgba(0, 0, 0, .9); cursor: zoom-out; }
+  .bbx-lightbox img { max-width: 100%; max-height: 100%; object-fit: contain; border-radius: 10px; }
   .bbx-sheet { position: absolute; inset: 0; z-index: 5; display: flex; flex-direction: column; background: var(--dc-bg); }
   .bbx-sheet-head, .bbx-sheet-foot { display: flex; align-items: center; gap: 8px; padding: 8px; }
   .bbx-sheet-head { border-bottom: 1px solid var(--dc-border); }
@@ -46,14 +70,13 @@ export const BOTBOORU_STYLE = `
   .bbx-sheet-head strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .bbx-sheet-foot { border-top: 1px solid var(--dc-border); flex-wrap: wrap; font-size: 12px; }
   .bbx-sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
-  .bbx-sheet-body > img { display: block; max-width: min(100%, 260px); margin: 0 auto 10px; border-radius: 11px; }
+  .bbx-sheet-body > img { display: block; max-width: min(100%, 260px); margin: 0 auto 10px; border-radius: 11px; cursor: zoom-in; }
   .bbx-sheet-body h4 { margin: 14px 0 4px; font-size: 13px; }
   .bbx-sheet-body p { margin: 0; white-space: pre-wrap; }
   .bbx-sheet-body summary { cursor: pointer; margin-top: 14px; font-weight: 600; }
   .bbx-sheet-body .dcv1-rich { max-width: none; font-size: 14px; }
   .bbx-sheet-body .dcv1-rich h2, .bbx-sheet-body .dcv1-rich h3, .bbx-sheet-body .dcv1-rich h4 { margin: 1em 0 .4em; }
   .bbx-sheet-body .dcv1-rich p { margin: 0 0 1em; white-space: normal; }
-  .bbx-sheet-body .dcv1-rich-img { cursor: default; }
   .bbx-tags { display: flex; flex-wrap: wrap; gap: 5px; }
 `;
 
@@ -64,12 +87,11 @@ export function createBotbooruPanel({ root, request, ensureTransport, importer }
   panel.innerHTML = `
     <div class="bbx-bar">
       <input class="dcv1-search" type="search" data-bb-search placeholder="Search names or tags, -tag to exclude" aria-label="Search BotBooru" autocomplete="off">
-      <select data-bb-sort aria-label="Sort BotBooru">
-        <option value="latest">Latest</option><option value="downloads">Most downloaded</option>
-        <option value="favorites">Most favorited</option><option value="views">Most viewed</option>
-        <option value="curated">Curated</option><option value="random">Random</option>
-      </select>
-      <label class="bbx-nsfw" hidden><input type="checkbox" data-bb-nsfw> NSFW</label>
+      <div class="bbx-chips" role="group" aria-label="Sort BotBooru">
+        ${SORTS.map(([value, label]) => `<button class="bbx-chip" type="button" data-bb-sort="${value}" aria-pressed="false">${label}</button>`).join("")}
+      </div>
+      <button class="bbx-chip" type="button" data-bb-nsfw aria-pressed="false" hidden>NSFW</button>
+      <button class="bbx-chip" type="button" data-bb-density aria-pressed="false">Compact</button>
       <button class="dcv1-button" type="button" data-bb-account>Log in</button>
     </div>
     <div class="bbx-login" data-bb-login hidden>
@@ -82,9 +104,11 @@ export function createBotbooruPanel({ root, request, ensureTransport, importer }
     <div class="bbx-scroll">
       <div class="bbx-grid" data-bb-grid></div>
       <div class="dcv1-empty" data-bb-status role="status" hidden></div>
-      <button class="dcv1-button bbx-more" type="button" data-bb-more hidden>Load more</button>
+      <button class="dcv1-button bbx-more" type="button" data-bb-more hidden>Try again</button>
+      <div class="bbx-sentinel" data-bb-sentinel aria-hidden="true"></div>
     </div>
     <div class="bbx-sheet" data-bb-sheet hidden></div>
+    <div class="bbx-lightbox" data-bb-lightbox hidden><img alt="" referrerpolicy="no-referrer"></div>
   `;
   root.querySelector("[data-catalog-scroll]").before(panel);
 
@@ -95,52 +119,97 @@ export function createBotbooruPanel({ root, request, ensureTransport, importer }
   const sheet = $("[data-bb-sheet]");
   const loginBox = $("[data-bb-login]");
 
+  const scroller = $(".bbx-scroll");
+  const sentinel = $("[data-bb-sentinel]");
+  const lightbox = $("[data-bb-lightbox]");
+
   let posts = [];
   let offset = 0;
   let serial = 0;
   let started = false;
   let loading = false;
+  let hasMore = false;
+  let failed = false;
   let loggedIn = false;
   let nsfw = false;
+  let sort = "latest";
+  let compact = false;
   let selected = null;
   let card = null;
   let message = "";
   let busy = false;
   let timer = 0;
+  let notesOpen = true; // creator notes fold, kept across re-renders of the sheet
+  let textOpen = null; // card text fold; null means "open only if there are no notes"
   const added = new Map(); // post id -> Lumiverse character id
   const noImage = new Set(); // imported, but the avatar upload failed
   try {
     nsfw = localStorage.getItem(NSFW_KEY) === "1";
+    const savedSort = localStorage.getItem(SORT_KEY);
+    if (SORTS.some(([value]) => value === savedSort)) sort = savedSort;
+    compact = localStorage.getItem(DENSITY_KEY) === "compact";
   } catch (_) {}
+  const remember = (key, value) => {
+    try {
+      localStorage.setItem(key, value);
+    } catch (_) {}
+  };
 
-  function syncAccount() {
+  function syncControls() {
     $("[data-bb-account]").textContent = loggedIn ? "Log out" : "Log in";
-    $(".bbx-nsfw").hidden = !loggedIn;
-    $("[data-bb-nsfw]").checked = loggedIn && nsfw;
+    const nsfwChip = $("[data-bb-nsfw]");
+    nsfwChip.hidden = !loggedIn;
+    nsfwChip.dataset.active = String(loggedIn && nsfw);
+    nsfwChip.setAttribute("aria-pressed", String(loggedIn && nsfw));
+    const densityChip = $("[data-bb-density]");
+    densityChip.dataset.active = String(compact);
+    densityChip.setAttribute("aria-pressed", String(compact));
+    grid.dataset.density = compact ? "compact" : "comfy";
+    for (const chip of panel.querySelectorAll("[data-bb-sort]")) {
+      const active = chip.dataset.bbSort === sort;
+      chip.dataset.active = String(active);
+      chip.setAttribute("aria-pressed", String(active));
+    }
+  }
+  const syncAccount = syncControls;
+
+  function cardHtml(post) {
+    const image = thumb(post);
+    const id = String(post.id);
+    const tags = tagNames(post);
+    const tagline = plain(post.tagline);
+    return `<button class="bbx-card" type="button" data-bb-open="${esc(id)}" data-added="${added.has(id)}">
+      <span class="bbx-thumb">
+        ${image ? `<img src="${esc(image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="bbx-noimg"></span>`}
+        ${tags.some((name) => name.toLowerCase() === "nsfw") ? `<span class="bbx-badge">NSFW</span>` : ""}
+      </span>
+      <strong>${esc(post.character_name || `Card ${id}`)}</strong>
+      ${tagline ? `<span class="bbx-tagline">${esc(tagline)}</span>` : ""}
+      ${tags.length ? `<span class="bbx-card-tags">${tags.slice(0, 4).map((name) => `<em>${esc(name)}</em>`).join("")}</span>` : ""}
+      <small>${count(post.token_count)} tokens, ${count(post.downloads)} downloads${added.has(id) ? ", added" : ""}</small>
+    </button>`;
   }
 
   function renderGrid() {
-    grid.innerHTML = posts
-      .map((post) => {
-        const image = thumb(post);
-        return `<button class="bbx-card" type="button" data-bb-open="${esc(post.id)}" data-added="${added.has(String(post.id))}">
-          ${image ? `<img src="${esc(image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="bbx-noimg"></span>`}
-          <strong>${esc(post.character_name || `Card ${post.id}`)}</strong>
-          <small>${count(post.token_count)} tokens, ${count(post.downloads)} downloads${added.has(String(post.id)) ? ", added" : ""}</small>
-        </button>`;
-      })
-      .join("");
+    grid.innerHTML = posts.map(cardHtml).join("");
+  }
+
+  // Appending leaves the existing cards (and their loaded images) untouched.
+  function appendGrid(fresh) {
+    grid.insertAdjacentHTML("beforeend", fresh.map(cardHtml).join(""));
   }
 
   async function load(reset) {
     if (loading && !reset) return;
     const current = ++serial;
     loading = true;
+    failed = false;
     if (reset) {
       posts = [];
       offset = 0;
+      hasMore = false;
       renderGrid();
-      $(".bbx-scroll").scrollTop = 0;
+      scroller.scrollTop = 0;
     }
     more.hidden = true;
     status.hidden = false;
@@ -148,29 +217,49 @@ export function createBotbooruPanel({ root, request, ensureTransport, importer }
     try {
       const result = await request("search", {
         q: $("[data-bb-search]").value,
-        sort: $("[data-bb-sort]").value,
+        sort,
         nsfw: loggedIn && nsfw,
         offset,
       });
       if (current !== serial) return;
       offset += result.posts.length;
       const seen = new Set(posts.map((post) => post.id));
-      posts.push(...result.posts.filter((post) => !seen.has(post.id)));
-      renderGrid();
+      const fresh = result.posts.filter((post) => !seen.has(post.id));
+      posts.push(...fresh);
+      appendGrid(fresh);
       status.hidden = posts.length > 0;
       status.textContent = "No cards found. Try another name or tag.";
-      more.hidden = !result.posts.length || offset >= result.total;
+      hasMore = result.posts.length > 0 && offset < result.total;
     } catch (error) {
       if (current !== serial) return;
+      failed = true;
       status.textContent = error.message;
       more.hidden = false;
       // A 401 logs out on the backend, so re-read the state.
       loggedIn = Boolean((await request("state").catch(() => null))?.loggedIn);
-      syncAccount();
+      syncControls();
     } finally {
-      if (current === serial) loading = false;
+      if (current === serial) {
+        loading = false;
+        // The observer only reports changes, so a sentinel that is still in view
+        // after a page lands (a tall screen, a short page) needs a fresh look.
+        if (hasMore && !failed) {
+          scrollObserver.unobserve(sentinel);
+          scrollObserver.observe(sentinel);
+        }
+      }
     }
   }
+
+  const scrollObserver = new IntersectionObserver(
+    (entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      if (started && hasMore && !loading && !failed) void load(false);
+    },
+    { root: scroller, rootMargin: "700px 0px" },
+  );
+  scrollObserver.observe(sentinel);
+  syncControls();
 
   function renderSheet() {
     if (!selected) {
@@ -196,7 +285,7 @@ export function createBotbooruPanel({ root, request, ensureTransport, importer }
         <a class="dcv1-button" href="${ORIGIN}/post/${encodeURIComponent(id)}" target="_blank" rel="noopener noreferrer">BotBooru</a>
       </div>
       <div class="bbx-sheet-body">
-        ${thumb(selected) ? `<img src="${esc(thumb(selected))}" alt="" referrerpolicy="no-referrer">` : ""}
+        ${thumb(selected) ? `<img src="${esc(thumb(selected))}" data-lightbox-src="${esc(thumb(selected))}" alt="" referrerpolicy="no-referrer">` : ""}
         <p>${esc(plain(selected.tagline))}</p>
         <div class="bbx-tags">${(selected.tags || [])
           .map((tag) => tag?.name || tag)
@@ -209,8 +298,10 @@ export function createBotbooruPanel({ root, request, ensureTransport, importer }
                 // the images and formatting, so render them through the same
                 // sanitising renderer the Datacat view uses. The raw card fields
                 // follow in a fold, open by default only when there are no notes.
-                notes ? `<h4>Creator notes</h4><div class="dcv1-rich">${notes}</div>` : "",
-                `<details${notes ? "" : " open"}><summary>Card text</summary>`,
+                notes
+                  ? `<details data-bb-notes${notesOpen ? " open" : ""}><summary>Creator notes</summary><div class="dcv1-rich">${notes}</div></details>`
+                  : "",
+                `<details data-bb-text${textOpen ?? !notes ? " open" : ""}><summary>Card text</summary>`,
                 section("Description", data.description),
                 section("Personality", data.personality),
                 section("Scenario", data.scenario),
@@ -237,6 +328,8 @@ export function createBotbooruPanel({ root, request, ensureTransport, importer }
     const opened = selected;
     card = null;
     message = "";
+    notesOpen = true;
+    textOpen = null;
     renderSheet();
     try {
       const result = await request("card", { id });
@@ -320,10 +413,38 @@ export function createBotbooruPanel({ root, request, ensureTransport, importer }
     }
   }
 
+  function showImage(url) {
+    lightbox.querySelector("img").src = url;
+    lightbox.hidden = false;
+  }
+  function hideImage() {
+    lightbox.hidden = true;
+    lightbox.querySelector("img").removeAttribute("src");
+  }
+
   panel.addEventListener("click", async (event) => {
+    if (!lightbox.hidden) return hideImage();
+    const zoom = event.target.closest("img[data-lightbox-src]");
+    if (zoom && sheet.contains(zoom)) return showImage(zoom.dataset.lightboxSrc);
     const target = event.target.closest("button");
     if (!target) return;
     if (target.matches("[data-bb-open]")) void open(target.dataset.bbOpen);
+    else if (target.matches("button[data-bb-sort]")) {
+      if (sort === target.dataset.bbSort) return;
+      sort = target.dataset.bbSort;
+      remember(SORT_KEY, sort);
+      syncControls();
+      void load(true);
+    } else if (target.matches("[data-bb-nsfw]")) {
+      nsfw = !nsfw;
+      remember(NSFW_KEY, nsfw ? "1" : "0");
+      syncControls();
+      void load(true);
+    } else if (target.matches("[data-bb-density]")) {
+      compact = !compact;
+      remember(DENSITY_KEY, compact ? "compact" : "comfy");
+      syncControls();
+    }
     else if (target.matches("[data-bb-back]")) {
       selected = null;
       renderSheet();
@@ -349,25 +470,28 @@ export function createBotbooruPanel({ root, request, ensureTransport, importer }
   });
   panel.addEventListener("keydown", (event) => {
     if (event.key === "Enter" && event.target.matches("[data-bb-pass]")) void login();
-    if (event.key === "Escape" && selected) {
+    if (event.key === "Escape" && !lightbox.hidden) {
+      event.stopPropagation();
+      hideImage();
+    } else if (event.key === "Escape" && selected) {
       event.stopPropagation();
       selected = null;
       renderSheet();
     }
   });
+  // "toggle" does not bubble, so listen in the capture phase.
+  panel.addEventListener(
+    "toggle",
+    (event) => {
+      if (event.target.matches("[data-bb-notes]")) notesOpen = event.target.open;
+      else if (event.target.matches("[data-bb-text]")) textOpen = event.target.open;
+    },
+    true,
+  );
   panel.addEventListener("input", (event) => {
     if (!event.target.matches("[data-bb-search]")) return;
     window.clearTimeout(timer);
     timer = window.setTimeout(() => void load(true), 400);
-  });
-  panel.addEventListener("change", (event) => {
-    if (event.target.matches("[data-bb-nsfw]")) {
-      nsfw = event.target.checked;
-      try {
-        localStorage.setItem(NSFW_KEY, nsfw ? "1" : "0");
-      } catch (_) {}
-      void load(true);
-    } else if (event.target.matches("[data-bb-sort]")) void load(true);
   });
   async function refreshLinks() {
     try {
@@ -408,6 +532,7 @@ export function createBotbooruPanel({ root, request, ensureTransport, importer }
       else void refreshLinks();
     },
     destroy() {
+      scrollObserver.disconnect();
       window.clearTimeout(timer);
       serial += 1;
       panel.remove();
