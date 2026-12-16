@@ -1,4 +1,5 @@
 import { uuidv7 } from "./uuidv7.js";
+import { runBotbooruOperation } from "./botbooru-backend.js";
 
 const PAGE_SIZE = 200;
 const CACHE_TTL_MS = 60_000;
@@ -429,6 +430,23 @@ for (const event of [
 }
 
 api.onFrontendMessage(async (payload, userId) => {
+  if (payload?.type === "botbooru_request") {
+    const requestId = String(payload.requestId || "");
+    try {
+      const result = await runBotbooruOperation(api, payload.op, payload.args, userId);
+      api.sendToFrontend({ type: "botbooru_result", requestId, result }, userId);
+    } catch (error) {
+      api.sendToFrontend(
+        {
+          type: "botbooru_error",
+          requestId,
+          error: String(error?.message || "BotBooru could not complete that request."),
+        },
+        userId,
+      );
+    }
+    return;
+  }
   if (payload?.type === "datacat_secure_state_request") {
     const requestId = String(payload.requestId || "");
     try {

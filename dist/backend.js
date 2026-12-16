@@ -43,6 +43,134 @@ function uuidv7() {
   return `${hex.slice(0, 4).join("")}-${hex.slice(4, 6).join("")}-${hex.slice(6, 8).join("")}-${hex.slice(8, 10).join("")}-${hex.slice(10).join("")}`;
 }
 
+// src/botbooru-backend.js
+var ORIGIN = "https://botbooru.com";
+var TOKEN_KEY = "botbooru.access_token";
+var PAGE = 40;
+var SORTS = ["latest", "downloads", "favorites", "views", "curated", "random"];
+function parseBody(body) {
+  if (body && typeof body === "object")
+    return body;
+  try {
+    return JSON.parse(String(body || "null"));
+  } catch (_) {
+    return null;
+  }
+}
+function postId(value) {
+  const id = String(value ?? "");
+  if (!/^\d{1,12}$/.test(id))
+    throw new Error("Invalid BotBooru post id.");
+  return id;
+}
+async function call(api, userId, path, options = {}) {
+  const token = options.anonymous ? "" : String(await api.enclave.get(TOKEN_KEY, userId) || "");
+  const response = await api.cors(`${ORIGIN}${path}`, {
+    method: options.method || "GET",
+    headers: {
+      Accept: options.binary ? "image/png,image/webp,image/jpeg" : "application/json",
+      ...token ? { Authorization: `Bearer ${token}` } : {},
+      ...options.contentType ? { "Content-Type": options.contentType } : {}
+    },
+    ...options.body ? { body: options.body } : {},
+    ...options.binary ? { responseType: "arraybuffer", mediaType: "image" } : {}
+  });
+  const status = Number(response?.status || 500);
+  if (status === 401 && token) {
+    await api.enclave.delete(TOKEN_KEY, userId);
+    throw new Error("Your BotBooru login expired. Log in again.");
+  }
+  if (status < 200 || status >= 300) {
+    throw new Error(status === 429 ? "BotBooru is rate limiting requests. Wait a moment and try again." : `BotBooru request failed (${status}).`);
+  }
+  return response;
+}
+async function json(api, userId, path, options) {
+  const data = parseBody((await call(api, userId, path, options)).body);
+  if (!data)
+    throw new Error("BotBooru sent an unreadable response.");
+  return data;
+}
+async function links(api, userId) {
+  const found = {};
+  let offset = 0;
+  let total = 0;
+  do {
+    const page = await api.characters.list({ limit: 200, offset, userId });
+    const rows = Array.isArray(page?.data) ? page.data : [];
+    total = Number(page?.total) || 0;
+    for (const character of rows) {
+      const id = character?.extensions?.botbooru?.id;
+      if (id != null && character.id)
+        found[String(id)] = String(character.id);
+    }
+    offset += rows.length;
+    if (!rows.length)
+      break;
+  } while (offset < total);
+  return found;
+}
+async function runBotbooruOperation(api, op, args = {}, userId) {
+  if (op === "state") {
+    return { loggedIn: await api.enclave.has(TOKEN_KEY, userId) };
+  }
+  if (op === "links")
+    return { links: await links(api, userId) };
+  if (op === "search") {
+    const params = new URLSearchParams({
+      sort: SORTS.includes(args.sort) ? args.sort : "latest",
+      limit: String(PAGE),
+      offset: String(Math.max(0, Math.floor(Number(args.offset) || 0)))
+    });
+    const q = String(args.q || "").trim().slice(0, 300);
+    if (q)
+      params.set("q", q);
+    if (args.nsfw !== true)
+      params.set("sfw_only", "true");
+    const data = await json(api, userId, `/posts/?${params}`);
+    if (!Array.isArray(data.posts))
+      throw new Error("BotBooru returned no results list.");
+    return { posts: data.posts, total: Number(data.total) || 0 };
+  }
+  if (op === "card") {
+    const card = await json(api, userId, `/download/json/${postId(args.id)}`);
+    if (!card?.data?.name)
+      throw new Error("BotBooru returned an invalid card.");
+    return { card };
+  }
+  if (op === "image") {
+    const response = await call(api, userId, `/download/png/${postId(args.id)}`, { binary: true });
+    return { body: response.body };
+  }
+  if (op === "login") {
+    const username = String(args.username || "");
+    const password = String(args.password || "");
+    if (!username || !password || username.length > 256 || password.length > 256) {
+      throw new Error("Enter your BotBooru username and password.");
+    }
+    let data;
+    try {
+      data = await json(api, userId, "/auth/token", {
+        method: "POST",
+        anonymous: true,
+        contentType: "application/x-www-form-urlencoded",
+        body: new URLSearchParams({ username, password }).toString()
+      });
+    } catch (_) {
+      throw new Error("BotBooru did not accept that login.");
+    }
+    if (!data.access_token)
+      throw new Error("BotBooru did not return a login token.");
+    await api.enclave.put(TOKEN_KEY, String(data.access_token), userId);
+    return { loggedIn: true };
+  }
+  if (op === "logout") {
+    await api.enclave.delete(TOKEN_KEY, userId);
+    return { loggedIn: false };
+  }
+  throw new Error("Unsupported BotBooru operation.");
+}
+
 // src/backend.js
 var PAGE_SIZE = 200;
 var CACHE_TTL_MS = 60000;
@@ -306,7 +434,7 @@ function importTimestamp(link) {
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 async function scanLinks(userId) {
-  const links = new Map;
+  const links2 = new Map;
   let offset = 0;
   let total = 0;
   do {
@@ -319,9 +447,9 @@ async function scanLinks(userId) {
     total = Math.max(0, Number(page?.total) || 0);
     for (const character of rows) {
       const link = datacatLink(character);
-      const existing = link ? links.get(link.datacatCharacterId) : null;
+      const existing = link ? links2.get(link.datacatCharacterId) : null;
       if (link && (!existing || importTimestamp(link) > importTimestamp(existing))) {
-        links.set(link.datacatCharacterId, link);
+        links2.set(link.datacatCharacterId, link);
       }
     }
     offset += rows.length;
@@ -330,8 +458,8 @@ async function scanLinks(userId) {
   } while (offset < total);
   const dirty = (cacheGenerationByUser.get(userId) ?? 0) !== (scanGenerations.get(userId) ?? 0);
   const result = {
-    links: [...links.values()].sort((left, right) => importTimestamp(right) - importTimestamp(left)),
-    total: links.size,
+    links: [...links2.values()].sort((left, right) => importTimestamp(right) - importTimestamp(left)),
+    total: links2.size,
     scanned: offset,
     loadedAt: Date.now(),
     dirty
@@ -383,49 +511,63 @@ for (const event of [
   });
 }
 api.onFrontendMessage(async (payload, userId) => {
+  if (payload?.type === "botbooru_request") {
+    const requestId2 = String(payload.requestId || "");
+    try {
+      const result = await runBotbooruOperation(api, payload.op, payload.args, userId);
+      api.sendToFrontend({ type: "botbooru_result", requestId: requestId2, result }, userId);
+    } catch (error) {
+      api.sendToFrontend({
+        type: "botbooru_error",
+        requestId: requestId2,
+        error: String(error?.message || "BotBooru could not complete that request.")
+      }, userId);
+    }
+    return;
+  }
   if (payload?.type === "datacat_secure_state_request") {
-    const requestId = String(payload.requestId || "");
+    const requestId2 = String(payload.requestId || "");
     try {
       api.sendToFrontend({
         type: "datacat_secure_state_result",
-        requestId,
+        requestId: requestId2,
         state: await datacatSecureState(userId)
       }, userId);
     } catch (error) {
       api.sendToFrontend({
         type: "datacat_secure_state_error",
-        requestId,
+        requestId: requestId2,
         error: "Could not read Datacat connection state."
       }, userId);
     }
     return;
   }
   if (payload?.type === "datacat_clear_verification_request") {
-    const requestId = String(payload.requestId || "");
+    const requestId2 = String(payload.requestId || "");
     try {
       await api.enclave.delete(VERIFICATION_LEASE_KEY, userId);
-      api.sendToFrontend({ type: "datacat_clear_verification_result", requestId }, userId);
+      api.sendToFrontend({ type: "datacat_clear_verification_result", requestId: requestId2 }, userId);
     } catch (error) {
       api.sendToFrontend({
         type: "datacat_clear_verification_error",
-        requestId,
+        requestId: requestId2,
         error: "Could not clear the Datacat security check."
       }, userId);
     }
     return;
   }
   if (payload?.type === "datacat_api_request") {
-    const requestId = String(payload.requestId || "");
+    const requestId2 = String(payload.requestId || "");
     try {
       api.sendToFrontend({
         type: "datacat_api_result",
-        requestId,
+        requestId: requestId2,
         response: await runDatacatRequest(payload.request, userId)
       }, userId);
     } catch (error) {
       api.sendToFrontend({
         type: "datacat_api_error",
-        requestId,
+        requestId: requestId2,
         error: "Datacat could not complete that request."
       }, userId);
     }
@@ -445,19 +587,19 @@ api.onFrontendMessage(async (payload, userId) => {
     return;
   }
   if (payload?.type === "datacat_character_link_request") {
-    const requestId = String(payload.requestId || "");
+    const requestId2 = String(payload.requestId || "");
     const lumiverseCharacterId = normalizeId(payload.lumiverseCharacterId);
     try {
       const character = lumiverseCharacterId ? await api.characters.get(lumiverseCharacterId, userId) : null;
       api.sendToFrontend({
         type: "datacat_character_link_result",
-        requestId,
+        requestId: requestId2,
         link: datacatLink(character)
       }, userId);
     } catch (error) {
       api.sendToFrontend({
         type: "datacat_character_link_error",
-        requestId,
+        requestId: requestId2,
         error: "Could not inspect the active Lumiverse character."
       }, userId);
     }
@@ -484,7 +626,7 @@ api.onFrontendMessage(async (payload, userId) => {
   }
 });
 export {
-  datacatLink,
+  scanLinks,
   getLinks,
-  scanLinks
+  datacatLink
 };
