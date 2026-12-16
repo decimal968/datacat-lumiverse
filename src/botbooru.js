@@ -1,5 +1,7 @@
 // The BotBooru tab. Self-contained: it owns its markup, state and events, and
 // borrows only the Lumiverse import helpers from the host.
+import { renderRichText } from "./richtext.js";
+
 const ORIGIN = "https://botbooru.com";
 const NSFW_KEY = "datacat_client_v1:botbooru_nsfw";
 
@@ -44,9 +46,14 @@ export const BOTBOORU_STYLE = `
   .bbx-sheet-head strong { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
   .bbx-sheet-foot { border-top: 1px solid var(--dc-border); flex-wrap: wrap; font-size: 12px; }
   .bbx-sheet-body { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
-  .bbx-sheet-body img { display: block; max-width: min(100%, 260px); margin: 0 auto 10px; border-radius: 11px; }
+  .bbx-sheet-body > img { display: block; max-width: min(100%, 260px); margin: 0 auto 10px; border-radius: 11px; }
   .bbx-sheet-body h4 { margin: 14px 0 4px; font-size: 13px; }
   .bbx-sheet-body p { margin: 0; white-space: pre-wrap; }
+  .bbx-sheet-body summary { cursor: pointer; margin-top: 14px; font-weight: 600; }
+  .bbx-sheet-body .dcv1-rich { max-width: none; font-size: 14px; }
+  .bbx-sheet-body .dcv1-rich h2, .bbx-sheet-body .dcv1-rich h3, .bbx-sheet-body .dcv1-rich h4 { margin: 1em 0 .4em; }
+  .bbx-sheet-body .dcv1-rich p { margin: 0 0 1em; white-space: normal; }
+  .bbx-sheet-body .dcv1-rich-img { cursor: default; }
   .bbx-tags { display: flex; flex-wrap: wrap; gap: 5px; }
 `;
 
@@ -173,6 +180,8 @@ export function createBotbooruPanel({ root, request, ensureTransport, importer }
     const id = String(selected.id);
     const data = card?.data;
     const section = (title, text) => (text ? `<h4>${title}</h4><p>${esc(text)}</p>` : "");
+    const notes = data ? renderRichText(data.creator_notes, { origin: ORIGIN }).html : "";
+    const scrollTop = sheet.querySelector(".bbx-sheet-body")?.scrollTop || 0;
     const bookSize = card ? importer.bookSize(card) : 0;
     const action = noImage.has(id)
       ? `<button class="dcv1-button" data-primary type="button" data-bb-retry>Upload image</button>`
@@ -196,19 +205,29 @@ export function createBotbooruPanel({ root, request, ensureTransport, importer }
         ${
           data
             ? [
+                // Creator notes are what the BotBooru page leads with, and they carry
+                // the images and formatting, so render them through the same
+                // sanitising renderer the Datacat view uses. The raw card fields
+                // follow in a fold, open by default only when there are no notes.
+                notes ? `<h4>Creator notes</h4><div class="dcv1-rich">${notes}</div>` : "",
+                `<details${notes ? "" : " open"}><summary>Card text</summary>`,
                 section("Description", data.description),
                 section("Personality", data.personality),
                 section("Scenario", data.scenario),
                 section("First message", data.first_mes),
                 data.alternate_greetings?.length ? `<h4>Alternate greetings</h4><p>${data.alternate_greetings.length} included</p>` : "",
                 bookSize ? `<h4>Lorebook</h4><p>${bookSize} entries</p>` : "",
-                section("Creator notes", plain(data.creator_notes)),
+                `</details>`,
               ].join("")
             : `<p>${card === false ? "Could not load the card text." : "Loading card…"}</p>`
         }
       </div>
       <div class="bbx-sheet-foot">${action}<span role="status">${esc(message)}</span></div>
     `;
+    // Every state change re-renders the sheet; keep the reader where they were.
+    const body = sheet.querySelector(".bbx-sheet-body");
+    if (sheet.dataset.id === id) body.scrollTop = scrollTop;
+    sheet.dataset.id = id;
     sheet.querySelector("[data-bb-import], [data-bb-retry]")?.toggleAttribute("disabled", busy);
   }
 
