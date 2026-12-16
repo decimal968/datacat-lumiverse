@@ -94,6 +94,14 @@ Use the source here as a reference implementation, not as a requirement to
 copy the Lumiverse UI. Other apps can use the same API to build their own
 catalogue browser, import workflow, or Datacat-connected experience.
 
+## BotBooru tab
+
+A second source next to the Datacat catalogue. Search BotBooru by name or tag
+(`-tag` excludes), preview a card, and import it with its image and lorebook.
+Logging in is optional and only needed for NSFW results. It uses BotBooru's web
+endpoints through Lumiverse's `cors_proxy` permission, so a change on their side
+can break it.
+
 ## Development
 
 ```bash

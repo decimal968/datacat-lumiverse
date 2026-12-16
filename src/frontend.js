@@ -1,4 +1,5 @@
 import { uuidv7 } from "./uuidv7.js";
+import { BOTBOORU_STYLE, createBotbooruPanel } from "./botbooru.js";
 import {
   botPageUrl,
   cardTabs,
@@ -570,6 +571,7 @@ export function setup(ctx) {
     iconSvg: CAT_ICON,
   });
 
+  const removeBotbooruStyle = ctx.dom.addStyle(BOTBOORU_STYLE);
   const removeStyle = ctx.dom.addStyle(`
     @import url("https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&display=swap");
     .dcv1-drawer-root {
@@ -913,7 +915,7 @@ export function setup(ctx) {
     .dcv1-view-tabs .dcv1-toolbar-icon svg { width: 20px; height: 20px; }
     .dcv1-view-tabs .dcv1-toolbar-close { font-size: 24px; line-height: 1; }
     .dcv1-view-tab {
-      min-width: 64px;
+      min-width: 0;
       min-height: 32px;
       padding: 0 8px;
       color: var(--dc-muted);
@@ -3446,6 +3448,7 @@ export function setup(ctx) {
       <button class="dcv1-view-tab" type="button" data-view-mode="fresh" data-active="true">Fresh</button>
       <button class="dcv1-view-tab" type="button" data-view-mode="catalog" data-active="false">Catalog</button>
       <button class="dcv1-view-tab" type="button" data-view-mode="imports" data-active="false">Imports</button>
+      <button class="dcv1-view-tab" type="button" data-view-mode="botbooru" data-active="false">BotBooru</button>
       <button class="dcv1-button dcv1-tag-toggle" type="button" data-tags-toggle aria-expanded="false">Tags</button>
       <button class="dcv1-button dcv1-toolbar-icon dcv1-toolbar-bare" type="button" data-refresh aria-label="Refresh Datacat" title="Refresh Datacat · v${DISPLAY_VERSION}">${REFRESH_ICON}</button>
       <button class="dcv1-button dcv1-toolbar-close dcv1-toolbar-bare" type="button" data-close-drawer aria-label="Close Datacat">×</button>
@@ -3589,7 +3592,7 @@ export function setup(ctx) {
   }
 
   const persistedBrowserState = readPersistedBrowserState();
-  const persistedViewMode = ["fresh", "catalog"].includes(
+  const persistedViewMode = ["fresh", "catalog", "botbooru"].includes(
     persistedBrowserState?.viewMode,
   )
     ? persistedBrowserState.viewMode
@@ -3871,6 +3874,8 @@ export function setup(ctx) {
         });
       } else if (operation === "state") {
         ctx.sendToBackend({ type: "datacat_secure_state_request", requestId });
+      } else if (operation === "botbooru") {
+        ctx.sendToBackend({ type: "botbooru_request", requestId, ...request });
       } else if (operation === "clear-verification") {
         ctx.sendToBackend({
           type: "datacat_clear_verification_request",
@@ -3896,6 +3901,8 @@ export function setup(ctx) {
         "datacat_secure_state_error",
         "datacat_clear_verification_result",
         "datacat_clear_verification_error",
+        "botbooru_result",
+        "botbooru_error",
       ].includes(payload.type)
     ) {
       return;
@@ -3913,6 +3920,7 @@ export function setup(ctx) {
         "datacat_api_error",
         "datacat_secure_state_error",
         "datacat_clear_verification_error",
+        "botbooru_error",
       ].includes(payload.type)
     ) {
       pending.reject(
@@ -3927,11 +3935,47 @@ export function setup(ctx) {
     }
     if (payload.type === "datacat_api_result") {
       pending.resolve(payload.response || {});
+    } else if (payload.type === "botbooru_result") {
+      pending.resolve(payload.result || {});
     } else if (payload.type === "datacat_secure_state_result") {
       pending.resolve(payload.state || {});
     } else {
       pending.resolve(payload);
     }
+  });
+
+  const botbooru = createBotbooruPanel({
+    root,
+    request: (op, args) => datacatBackendRequest("botbooru", { op, args }),
+    ensureTransport: () => ensureSecureTransportPermission(),
+    importer: {
+      bookSize: (card) => lorebookEntryCount(findCharacterBook(card)),
+      async create(card, post) {
+        ensureBookInExtensions(card);
+        card.data.extensions = {
+          ...card.data.extensions,
+          botbooru: { id: Number(post.id), importedAt: new Date().toISOString() },
+        };
+        const response = await fetch("/api/v1/characters/import", {
+          method: "POST",
+          credentials: "include",
+          headers: { Accept: "application/json", "Content-Type": "application/json" },
+          body: JSON.stringify(card),
+        });
+        const character = (await readJson(response))?.character;
+        if (!character?.id) throw new Error("Lumiverse created no usable character record.");
+        return character.id;
+      },
+      async linkBook(characterId, card) {
+        const entries = lorebookEntryCount(findCharacterBook(card));
+        return entries ? confirmLorebookImport(characterId, entries) : "";
+      },
+      async uploadAvatar(characterId, file) {
+        await uploadCharacterAvatar(characterId, file);
+        await refreshCharacterAvatar(characterId);
+      },
+      view: (characterId) => void openLocalCharacterModal(characterId),
+    },
   });
 
   async function ensureSecureTransportPermission() {
@@ -5629,6 +5673,8 @@ export function setup(ctx) {
       button.setAttribute("aria-current", active ? "page" : "false");
     }
     searchRow.hidden = state.viewMode !== "catalog";
+    botbooru.setActive(state.viewMode === "botbooru");
+    if (state.viewMode === "botbooru") return;
     if (isFresh) {
       const freshCount = freshCharacterCount();
       if ((state.initializing || state.freshLoading) && freshCount === 0) {
@@ -7765,7 +7811,7 @@ export function setup(ctx) {
       const requestedMode = String(
         viewModeButton.getAttribute("data-view-mode") || "",
       );
-      const nextMode = ["fresh", "catalog", "imports"].includes(
+      const nextMode = ["fresh", "catalog", "imports", "botbooru"].includes(
         requestedMode,
       )
         ? requestedMode
@@ -8534,6 +8580,8 @@ export function setup(ctx) {
     closeLocalCharacterModal();
     document.body.classList.remove("dcv1-character-modal-open");
     modalHost.remove();
+    botbooru.destroy();
+    removeBotbooruStyle();
     clearDatacatHostFrame();
     tab.root.classList.remove("dcv1-drawer-root");
     tab.destroy();
