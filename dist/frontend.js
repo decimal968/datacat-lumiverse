@@ -968,6 +968,11 @@ var esc2 = (value) => String(value ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&a
 var plain = (value) => String(value ?? "").replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim();
 var count = (value) => new Intl.NumberFormat("en", { notation: "compact" }).format(Number(value) || 0);
 var tagNames = (post) => (Array.isArray(post?.tags) ? post.tags : []).map((tag) => String(tag?.name ?? tag ?? "")).filter(Boolean);
+var QUIET_TAG = /^(nsfw|sfw|ai|english|multiple_greetings|original_prose|origin_.+)$/i;
+var cardTagNames = (post) => {
+  const all = tagNames(post);
+  return [...all.filter((name) => !QUIET_TAG.test(name)), ...all.filter((name) => QUIET_TAG.test(name) && !/^(nsfw|sfw)$/i.test(name))].slice(0, 2).map((name) => name.replace(/_/g, " "));
+};
 var thumb = (post) => post.filename ? `${ORIGIN}/images/preview/480/${encodeURIComponent(post.filename)}?v=${Number(post.card_image_revision) || 1}` : "";
 var BOTBOORU_STYLE = `
   .dcv1-root[data-botbooru="true"] > :is(.dcv1-search-row, .dcv1-filter-chips, .dcv1-scroll, .dcv1-account-footer),
@@ -987,15 +992,17 @@ var BOTBOORU_STYLE = `
   .bbx-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   .bbx-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(158px, 1fr)); gap: 13px 9px; padding: 9px; }
   .bbx-grid[data-density="compact"] { grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 9px 6px; }
-  .bbx-grid[data-density="compact"] :is(.bbx-tagline, .bbx-card-tags) { display: none; }
+  .bbx-grid[data-density="compact"] :is(.bbx-tagline, .bbx-card-tags, .bbx-token) { display: none; }
   .bbx-card { min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
   .bbx-thumb { position: relative; display: block; }
   .bbx-card img, .bbx-card .bbx-noimg { display: block; width: 100%; aspect-ratio: 3 / 4; object-fit: cover; border-radius: 11px; background: var(--dc-panel-2); }
   .bbx-badge { position: absolute; top: 6px; left: 6px; padding: 1px 6px; border-radius: 6px; background: rgba(0, 0, 0, .7); color: #ff9da8; font-size: 10px; font-weight: 700; letter-spacing: .03em; }
   .bbx-card strong { display: block; margin-top: 5px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; }
   .bbx-tagline { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin-top: 2px; color: var(--dc-muted); font-size: 11px; line-height: 1.35; overflow-wrap: anywhere; }
-  .bbx-card-tags { display: flex; gap: 4px; margin-top: 5px; overflow: hidden; }
-  .bbx-card-tags em { flex: none; padding: 1px 6px; border-radius: 999px; background: var(--dc-panel-2); color: var(--dc-muted); font-size: 10px; font-style: normal; white-space: nowrap; }
+  .bbx-token { position: absolute; right: 6px; bottom: 6px; padding: 1px 6px; border-radius: 6px; background: rgba(0, 0, 0, .7); color: #fff; font-size: 10px; font-weight: 600; }
+  .bbx-card-tags { display: flex; gap: 4px; margin-top: 5px; min-width: 0; overflow: hidden; }
+  .bbx-card-tags em:first-child { flex-shrink: 0; max-width: 70%; }
+  .bbx-card-tags em { flex: 0 1 auto; min-width: 0; max-width: 100%; padding: 1px 7px; overflow: hidden; border: 1px solid rgba(255, 255, 255, .12); border-radius: 999px; background: rgba(255, 255, 255, .05); color: rgba(236, 229, 241, .78); font-size: 10px; font-style: normal; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
   .bbx-card small { display: block; margin-top: 4px; color: var(--dc-muted); font-size: 11px; }
   .bbx-card[data-added="true"] img { box-shadow: 0 0 0 2px rgba(93, 214, 153, .7); }
   .bbx-more { display: block; margin: 4px auto 14px; }
@@ -1110,17 +1117,19 @@ function createBotbooruPanel({ root, request, ensureTransport, importer }) {
   function cardHtml(post) {
     const image = thumb(post);
     const id = String(post.id);
-    const tags = tagNames(post);
+    const nsfwCard = tagNames(post).some((name) => name.toLowerCase() === "nsfw");
+    const tags = cardTagNames(post);
     const tagline = plain(post.tagline);
     return `<button class="bbx-card" type="button" data-bb-open="${esc2(id)}" data-added="${added.has(id)}">
       <span class="bbx-thumb">
         ${image ? `<img src="${esc2(image)}" alt="" loading="lazy" referrerpolicy="no-referrer">` : `<span class="bbx-noimg"></span>`}
-        ${tags.some((name) => name.toLowerCase() === "nsfw") ? `<span class="bbx-badge">NSFW</span>` : ""}
+        ${nsfwCard ? `<span class="bbx-badge">NSFW</span>` : ""}
+        ${Number(post.token_count) ? `<span class="bbx-token">${count(post.token_count)} tokens</span>` : ""}
       </span>
       <strong>${esc2(post.character_name || `Card ${id}`)}</strong>
       ${tagline ? `<span class="bbx-tagline">${esc2(tagline)}</span>` : ""}
-      ${tags.length ? `<span class="bbx-card-tags">${tags.slice(0, 4).map((name) => `<em>${esc2(name)}</em>`).join("")}</span>` : ""}
-      <small>${count(post.token_count)} tokens, ${count(post.downloads)} downloads${added.has(id) ? ", added" : ""}</small>
+      ${tags.length ? `<span class="bbx-card-tags">${tags.map((name) => `<em title="${esc2(name)}">${esc2(name)}</em>`).join("")}</span>` : ""}
+      <small>${count(post.downloads)} downloads${added.has(id) ? " · added" : ""}</small>
     </button>`;
   }
   function renderGrid() {
