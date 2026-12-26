@@ -272,6 +272,20 @@ async function datacatSecureState(userId) {
     verificationExpiresAt: lease?.expiresAt || null
   };
 }
+function safeErrorCode(value) {
+  const code = String(value || "");
+  return /^[A-Z][A-Z0-9_]{2,59}$/.test(code) ? code : "";
+}
+function transportFailureReason(error) {
+  const message = String(error?.message || error || "");
+  if (/timed?[\s_-]*out|abort/i.test(message))
+    return "timed out";
+  if (/exceed|too large/i.test(message))
+    return "response too large";
+  if (/permission/i.test(message))
+    return "proxy permission missing";
+  return "proxy request failed";
+}
 async function runDatacatRequest(payload, userId) {
   const path = String(payload?.path || "").trim();
   const method = String(payload?.method || "GET").trim().toUpperCase();
@@ -387,7 +401,8 @@ async function runDatacatRequest(payload, userId) {
         "CLIENT_API_SCHEMA_REQUIRED"
       ].includes(String(responseBody?.error || "")) ? String(responseBody.error) : "DATACAT_REQUEST_FAILED",
       verificationRequired: responseBody?.verificationRequired === true || responseBody?.securityCheckRequired === true,
-      securityCheckRequired: responseBody?.securityCheckRequired === true
+      securityCheckRequired: responseBody?.securityCheckRequired === true,
+      reason: safeErrorCode(responseBody?.error)
     });
   }
   return result;
@@ -434,7 +449,7 @@ function importTimestamp(link) {
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 async function scanLinks(userId) {
-  const links2 = new Map;
+  const links = new Map;
   let offset = 0;
   let total = 0;
   do {
@@ -447,9 +462,9 @@ async function scanLinks(userId) {
     total = Math.max(0, Number(page?.total) || 0);
     for (const character of rows) {
       const link = datacatLink(character);
-      const existing = link ? links2.get(link.datacatCharacterId) : null;
+      const existing = link ? links.get(link.datacatCharacterId) : null;
       if (link && (!existing || importTimestamp(link) > importTimestamp(existing))) {
-        links2.set(link.datacatCharacterId, link);
+        links.set(link.datacatCharacterId, link);
       }
     }
     offset += rows.length;
@@ -458,8 +473,8 @@ async function scanLinks(userId) {
   } while (offset < total);
   const dirty = (cacheGenerationByUser.get(userId) ?? 0) !== (scanGenerations.get(userId) ?? 0);
   const result = {
-    links: [...links2.values()].sort((left, right) => importTimestamp(right) - importTimestamp(left)),
-    total: links2.size,
+    links: [...links.values()].sort((left, right) => importTimestamp(right) - importTimestamp(left)),
+    total: links.size,
     scanned: offset,
     loadedAt: Date.now(),
     dirty
@@ -512,63 +527,64 @@ for (const event of [
 }
 api.onFrontendMessage(async (payload, userId) => {
   if (payload?.type === "botbooru_request") {
-    const requestId2 = String(payload.requestId || "");
+    const requestId = String(payload.requestId || "");
     try {
       const result = await runBotbooruOperation(api, payload.op, payload.args, userId);
-      api.sendToFrontend({ type: "botbooru_result", requestId: requestId2, result }, userId);
+      api.sendToFrontend({ type: "botbooru_result", requestId, result }, userId);
     } catch (error) {
       api.sendToFrontend({
         type: "botbooru_error",
-        requestId: requestId2,
+        requestId,
         error: String(error?.message || "BotBooru could not complete that request.")
       }, userId);
     }
     return;
   }
   if (payload?.type === "datacat_secure_state_request") {
-    const requestId2 = String(payload.requestId || "");
+    const requestId = String(payload.requestId || "");
     try {
       api.sendToFrontend({
         type: "datacat_secure_state_result",
-        requestId: requestId2,
+        requestId,
         state: await datacatSecureState(userId)
       }, userId);
     } catch (error) {
       api.sendToFrontend({
         type: "datacat_secure_state_error",
-        requestId: requestId2,
+        requestId,
         error: "Could not read Datacat connection state."
       }, userId);
     }
     return;
   }
   if (payload?.type === "datacat_clear_verification_request") {
-    const requestId2 = String(payload.requestId || "");
+    const requestId = String(payload.requestId || "");
     try {
       await api.enclave.delete(VERIFICATION_LEASE_KEY, userId);
-      api.sendToFrontend({ type: "datacat_clear_verification_result", requestId: requestId2 }, userId);
+      api.sendToFrontend({ type: "datacat_clear_verification_result", requestId }, userId);
     } catch (error) {
       api.sendToFrontend({
         type: "datacat_clear_verification_error",
-        requestId: requestId2,
+        requestId,
         error: "Could not clear the Datacat security check."
       }, userId);
     }
     return;
   }
   if (payload?.type === "datacat_api_request") {
-    const requestId2 = String(payload.requestId || "");
+    const requestId = String(payload.requestId || "");
     try {
       api.sendToFrontend({
         type: "datacat_api_result",
-        requestId: requestId2,
+        requestId,
         response: await runDatacatRequest(payload.request, userId)
       }, userId);
     } catch (error) {
       api.sendToFrontend({
         type: "datacat_api_error",
-        requestId: requestId2,
-        error: "Datacat could not complete that request."
+        requestId,
+        error: "Datacat could not complete that request.",
+        reason: transportFailureReason(error)
       }, userId);
     }
     return;
@@ -587,19 +603,19 @@ api.onFrontendMessage(async (payload, userId) => {
     return;
   }
   if (payload?.type === "datacat_character_link_request") {
-    const requestId2 = String(payload.requestId || "");
+    const requestId = String(payload.requestId || "");
     const lumiverseCharacterId = normalizeId(payload.lumiverseCharacterId);
     try {
       const character = lumiverseCharacterId ? await api.characters.get(lumiverseCharacterId, userId) : null;
       api.sendToFrontend({
         type: "datacat_character_link_result",
-        requestId: requestId2,
+        requestId,
         link: datacatLink(character)
       }, userId);
     } catch (error) {
       api.sendToFrontend({
         type: "datacat_character_link_error",
-        requestId: requestId2,
+        requestId,
         error: "Could not inspect the active Lumiverse character."
       }, userId);
     }
@@ -626,7 +642,7 @@ api.onFrontendMessage(async (payload, userId) => {
   }
 });
 export {
-  scanLinks,
+  datacatLink,
   getLinks,
-  datacatLink
+  scanLinks
 };
