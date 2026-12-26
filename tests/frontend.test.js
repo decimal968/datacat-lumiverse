@@ -29,6 +29,7 @@ const wanted = [
   "extensionForImageType",
   "publicRequestErrorMessage",
   "publicErrorMessage",
+  "errorReason",
 ];
 
 const fnSources = [];
@@ -232,4 +233,12 @@ test("publicErrorMessage delegates to publicRequestErrorMessage", () => {
     helpers.publicErrorMessage(err, "fallback"),
     "Complete the Datacat security check to continue.",
   );
+});
+
+test("errorReason describes why a request failed", () => {
+  assert.equal(helpers.errorReason({ status: 403 }), "HTTP 403");
+  assert.equal(helpers.errorReason({ status: 500, reason: "CARD_UNAVAILABLE" }), "HTTP 500 CARD_UNAVAILABLE");
+  assert.equal(helpers.errorReason({ reason: "no card link" }), "no card link");
+  assert.equal(helpers.errorReason(new Error("The secure Lumiverse Datacat bridge timed out.")), "timed out");
+  assert.equal(helpers.errorReason(new Error("anything else")), "");
 });

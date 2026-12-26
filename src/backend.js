@@ -122,6 +122,21 @@ async function datacatSecureState(userId) {
   };
 }
 
+// Only short machine codes are safe to show; anything else is dropped.
+function safeErrorCode(value) {
+  const code = String(value || "");
+  return /^[A-Z][A-Z0-9_]{2,59}$/.test(code) ? code : "";
+}
+
+// Why a request never got an HTTP response, as a fixed phrase.
+function transportFailureReason(error) {
+  const message = String(error?.message || error || "");
+  if (/timed?[\s_-]*out|abort/i.test(message)) return "timed out";
+  if (/exceed|too large/i.test(message)) return "response too large";
+  if (/permission/i.test(message)) return "proxy permission missing";
+  return "proxy request failed";
+}
+
 async function runDatacatRequest(payload, userId) {
   const path = String(payload?.path || "").trim();
   const method = String(payload?.method || "GET").trim().toUpperCase();
@@ -257,6 +272,7 @@ async function runDatacatRequest(payload, userId) {
               responseBody?.securityCheckRequired === true,
             securityCheckRequired:
               responseBody?.securityCheckRequired === true,
+            reason: safeErrorCode(responseBody?.error),
           },
     );
   }
@@ -501,6 +517,7 @@ api.onFrontendMessage(async (payload, userId) => {
           type: "datacat_api_error",
           requestId,
           error: "Datacat could not complete that request.",
+          reason: transportFailureReason(error),
         },
         userId,
       );

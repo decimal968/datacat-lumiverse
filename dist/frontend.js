@@ -1716,6 +1716,7 @@ async function readJson(response) {
     const error = new Error(publicRequestErrorMessage(payload?.error, response.status));
     error.code = payload?.error || "DATACAT_REQUEST_FAILED";
     error.status = response.status;
+    error.reason = payload?.reason || "";
     error.verificationRequired = payload?.verificationRequired === true || payload?.securityCheckRequired === true || error.code === "CLIENT_VERIFICATION_REQUIRED";
     const retry = response.headers.get("Retry-After");
     if (retry)
@@ -1736,6 +1737,16 @@ function publicRequestErrorMessage(code, status, fallback = "Datacat could not c
 }
 function publicErrorMessage(error, fallback) {
   return publicRequestErrorMessage(error?.code, error?.status, fallback);
+}
+function errorReason(error) {
+  const reason = String(error?.reason || "");
+  if (error?.status)
+    return `HTTP ${error.status}${reason ? ` ${reason}` : ""}`;
+  if (reason)
+    return reason;
+  if (error?.code)
+    return String(error.code);
+  return /timed out/i.test(String(error?.message)) ? "timed out" : "";
 }
 async function datacatFetch(path, options = {}) {
   if (!datacatBackendRequest) {
@@ -1828,7 +1839,9 @@ async function resolveImportTransferContract(character, characterId) {
     avatarPath = characterClientPath(current, "avatar");
   }
   if (!cardPath || !avatarPath) {
-    throw new Error("Datacat did not advertise valid card and image transfer paths for this character.");
+    const error = new Error("Datacat did not advertise valid card and image transfer paths for this character.");
+    error.reason = cardPath ? "no image link" : "no card link";
+    throw error;
   }
   return { character: current, cardPath, avatarPath };
 }
@@ -5168,7 +5181,9 @@ function setup(ctx) {
       "datacat_clear_verification_error",
       "botbooru_error"
     ].includes(payload.type)) {
-      pending.reject(new Error(String(payload.error || "Could not inspect the Lumiverse character library.")));
+      const error = new Error(String(payload.error || "Could not inspect the Lumiverse character library."));
+      error.reason = payload.reason || "";
+      pending.reject(error);
       return;
     }
     if (payload.type === "datacat_api_result") {
@@ -7703,7 +7718,17 @@ function setup(ctx) {
       const cancelled = error?.code === "VERIFICATION_CANCELLED" || error?.code === "VERIFICATION_WINDOW_CLOSED";
       if (cancelled)
         state.verificationDeclined = true;
-      state.cardErrors.set(id, cancelled ? "Security check was not completed. Try again when you're ready." : error?.retryAfter ? `${publicErrorMessage(error, "Could not load the full card.")} Retry in ${error.retryAfter}s.` : publicErrorMessage(error, "Could not load the full card."));
+      let message = "Security check was not completed. Try again when you're ready.";
+      if (!cancelled) {
+        const reason = errorReason(error);
+        message = publicErrorMessage(error, "Could not load the full card.");
+        if (error?.retryAfter)
+          message += ` Retry in ${error.retryAfter}s.`;
+        if (reason)
+          message += ` (${reason})`;
+        console.warn("[Datacat] full card failed:", id, reason || error?.message);
+      }
+      state.cardErrors.set(id, message);
     } finally {
       closeVerificationPopup(popup);
       if (state.importFeedback?.tone === "verification")

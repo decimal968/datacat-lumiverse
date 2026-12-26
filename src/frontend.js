@@ -321,6 +321,7 @@ async function readJson(response) {
     );
     error.code = payload?.error || "DATACAT_REQUEST_FAILED";
     error.status = response.status;
+    error.reason = payload?.reason || "";
     error.verificationRequired =
       payload?.verificationRequired === true ||
       payload?.securityCheckRequired === true ||
@@ -347,6 +348,16 @@ function publicRequestErrorMessage(
 
 function publicErrorMessage(error, fallback) {
   return publicRequestErrorMessage(error?.code, error?.status, fallback);
+}
+
+// Short detail for an error card, so a failing character can be diagnosed
+// from a screenshot.
+function errorReason(error) {
+  const reason = String(error?.reason || "");
+  if (error?.status) return `HTTP ${error.status}${reason ? ` ${reason}` : ""}`;
+  if (reason) return reason;
+  if (error?.code) return String(error.code);
+  return /timed out/i.test(String(error?.message)) ? "timed out" : "";
 }
 
 async function datacatFetch(path, options = {}) {
@@ -467,9 +478,11 @@ async function resolveImportTransferContract(character, characterId) {
     avatarPath = characterClientPath(current, "avatar");
   }
   if (!cardPath || !avatarPath) {
-    throw new Error(
+    const error = new Error(
       "Datacat did not advertise valid card and image transfer paths for this character.",
     );
+    error.reason = cardPath ? "no image link" : "no card link";
+    throw error;
   }
   return { character: current, cardPath, avatarPath };
 }
@@ -3923,14 +3936,14 @@ export function setup(ctx) {
         "botbooru_error",
       ].includes(payload.type)
     ) {
-      pending.reject(
-        new Error(
-          String(
-            payload.error ||
-              "Could not inspect the Lumiverse character library.",
-          ),
+      const error = new Error(
+        String(
+          payload.error ||
+            "Could not inspect the Lumiverse character library.",
         ),
       );
+      error.reason = payload.reason || "";
+      pending.reject(error);
       return;
     }
     if (payload.type === "datacat_api_result") {
@@ -7149,14 +7162,15 @@ export function setup(ctx) {
         error?.code === "VERIFICATION_WINDOW_CLOSED";
       // Don't re-open the check on every tap after the user backed out.
       if (cancelled) state.verificationDeclined = true;
-      state.cardErrors.set(
-        id,
-        cancelled
-          ? "Security check was not completed. Try again when you're ready."
-          : error?.retryAfter
-            ? `${publicErrorMessage(error, "Could not load the full card.")} Retry in ${error.retryAfter}s.`
-            : publicErrorMessage(error, "Could not load the full card."),
-      );
+      let message = "Security check was not completed. Try again when you're ready.";
+      if (!cancelled) {
+        const reason = errorReason(error);
+        message = publicErrorMessage(error, "Could not load the full card.");
+        if (error?.retryAfter) message += ` Retry in ${error.retryAfter}s.`;
+        if (reason) message += ` (${reason})`;
+        console.warn("[Datacat] full card failed:", id, reason || error?.message);
+      }
+      state.cardErrors.set(id, message);
     } finally {
       closeVerificationPopup(popup);
       if (state.importFeedback?.tone === "verification") setImportFeedback(null);
